@@ -1,0 +1,4 @@
+bleak>=3.1
+dbus_fast>=5.2
+matplotlib>=3.11
+numpy>=2.5

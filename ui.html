@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Medidor Bluetooth</title>
+<style>
+  :root {
+    --enamel: #DCE1DA;   /* panel del instrumento */
+    --paper: #F4F6F2;    /* cara de las gráficas */
+    --ink: #1B262C;
+    --ink-soft: #55615A;
+    --rule: #B9C1B8;
+    --steel: #23557A;    /* canal en uso / RSSI */
+    --amber: #C98500;    /* canal excluido */
+    --moss: #4E7A3A;     /* throughput */
+    --grey: #8A938C;
+    --narrow: "Nimbus Sans Narrow", "Liberation Sans Narrow", "Arial Narrow", sans-serif;
+    --text: "Red Hat Text", "Cantarell", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--enamel); color: var(--ink); font: 15px/1.45 var(--text);
+    display: grid; grid-template-columns: 300px 1fr; min-height: 100vh;
+  }
+  :focus-visible { outline: 3px solid var(--steel); outline-offset: 2px; }
+  h1, h2 { font-family: var(--narrow); font-weight: 700; margin: 0; letter-spacing: .01em; }
+  h1 { font-size: 26px; line-height: 1.1; }
+  h2 { font-size: 18px; margin-bottom: 8px; }
+  button, select, input { font: inherit; color: inherit; }
+  button {
+    border: 1px solid var(--ink); background: var(--paper); padding: 7px 14px; border-radius: 3px; cursor: pointer;
+  }
+  button.primary { background: var(--steel); border-color: var(--steel); color: #fff; }
+  button.stop { background: var(--ink); border-color: var(--ink); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  select, input[type=text] {
+    width: 100%; padding: 7px 9px; border: 1px solid var(--rule); background: var(--paper); border-radius: 3px;
+  }
+
+  /* --- barra lateral: preparación de la medición --- */
+  aside {
+    border-right: 1px solid var(--rule); padding: 22px 20px; display: flex; flex-direction: column; gap: 22px;
+    background: #D3D9D1;
+  }
+  aside p { margin: 4px 0 0; color: var(--ink-soft); font-size: 13.5px; }
+  .field label { display: block; font-weight: 600; margin-bottom: 5px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  #devices { list-style: none; margin: 8px 0 0; padding: 0; max-height: 280px; overflow: auto; }
+  #devices li button {
+    width: 100%; text-align: left; border: 1px solid transparent; background: transparent; padding: 6px 8px;
+    display: grid; grid-template-columns: 1fr auto; gap: 0 8px;
+  }
+  #devices li button:hover { background: var(--paper); }
+  #devices li button[aria-pressed=true] { border-color: var(--steel); background: var(--paper); }
+  .dev-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev-mac { color: var(--ink-soft); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .dev-rssi { grid-row: span 2; align-self: center; font-family: var(--narrow); font-variant-numeric: tabular-nums; }
+  .tipo { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .tipo legend { font-weight: 600; margin-bottom: 5px; padding: 0; }
+  .seg { display: flex; border: 1px solid var(--ink); border-radius: 3px; overflow: hidden; }
+  .seg label { flex: 1; margin: 0; text-align: center; padding: 6px 4px; cursor: pointer; background: var(--paper); position: relative; }
+  .seg label + label { border-left: 1px solid var(--ink); }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg label:has(input:checked) { background: var(--ink); color: #fff; }
+  .seg label:has(input:focus-visible) { outline: 3px solid var(--steel); outline-offset: -3px; }
+  #csv-box { font-size: 13px; word-break: break-all; color: var(--ink-soft); }
+  #csv-box a { color: var(--steel); font-weight: 600; }
+
+  /* --- área principal --- */
+  main { padding: 22px 26px 40px; display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+  header.top { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; flex-wrap: wrap; }
+  #status { color: var(--ink-soft); font-size: 14px; max-width: 70ch; }
+  #status.warn { color: #8A5A00; }
+
+  .readouts { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-top: 2px solid var(--ink); }
+  .readout { padding: 10px 14px 4px 0; }
+  .readout + .readout { padding-left: 14px; border-left: 1px solid var(--rule); }
+  .readout span { display: block; color: var(--ink-soft); font-size: 13px; }
+  .readout output {
+    font-family: var(--narrow); font-weight: 700; font-size: 44px; line-height: 1; font-variant-numeric: tabular-nums;
+  }
+  .readout small { font-family: var(--narrow); font-size: 18px; margin-left: 3px; color: var(--ink-soft); }
+  #r-rssi { color: var(--steel); }
+  #r-thr { color: var(--moss); }
+
+  /* la banda es la "pantalla" del instrumento */
+  .band {
+    background: var(--paper); border: 1px solid #9EA89F; border-radius: 6px; padding: 14px 16px 10px;
+    box-shadow: inset 0 1px 3px rgba(27, 38, 44, .18); position: relative;
+  }
+  .band-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+  .legend { display: flex; gap: 16px; font-size: 13px; color: var(--ink-soft); flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; margin-right: 5px; }
+  .sw-used { background: var(--steel); }
+  .sw-off { background: repeating-linear-gradient(135deg, var(--amber) 0 3px, #F0D9A8 3px 6px); }
+  .sw-adv { background: var(--grey); }
+  #band { width: 100%; height: 360px; display: block; margin-top: 8px; }
+  #empty {
+    position: absolute; inset: 56px 16px 10px; display: grid; place-items: center; text-align: center;
+    color: var(--ink-soft); font-size: 16px; pointer-events: none;
+  }
+  #empty[hidden] { display: none; }
+
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .chart canvas { width: 100%; height: 200px; display: block; background: var(--paper); border: 1px solid var(--rule); }
+
+  .labels { display: grid; grid-template-columns: 280px 1fr; gap: 26px; align-items: start; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 14px; }
+  th, td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--rule); }
+  th { font-weight: 600; color: var(--ink-soft); border-bottom: 1.5px solid var(--ink); }
+  th:first-child, td:first-child { text-align: left; }
+  tr.current td:first-child { font-weight: 700; }
+  .labels > div { min-width: 0; }
+  .table-wrap { overflow-x: auto; }
+  .stats-head { display: flex; justify-content: space-between; align-items: baseline; }
+
+  .report-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  .report-head p { margin: 0; color: var(--ink-soft); font-size: 13.5px; max-width: 70ch; }
+  #pngs { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 18px; margin-top: 12px; }
+  #pngs figure { margin: 0; }
+  #pngs img { width: 100%; display: block; border: 1px solid var(--rule); background: #fff; }
+  #pngs figcaption { font-size: 13px; color: var(--ink-soft); margin-top: 4px; }
+  #pngs a, #pdf-link a { color: var(--steel); }
+  #pdf-link { font-weight: 600; margin: 14px 0 0; }
+  #saved-table th, #saved-table td { text-align: left; }
+  #saved-table td:first-child { width: 28px; }
+  #saved-table label { display: block; cursor: pointer; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+  @media (max-width: 1100px) {
+    body { grid-template-columns: 1fr; }
+    aside { border-right: 0; border-bottom: 1px solid var(--rule); }
+    .readouts { grid-template-columns: repeat(3, 1fr); }
+    .charts, .labels { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<aside>
+  <div>
+    <h1>Medidor Bluetooth</h1>
+    <p>RSSI, throughput y canales de enlaces Bluetooth Low Energy y clásico.</p>
+  </div>
+
+  <div class="field">
+    <label for="adapter">Adaptador</label>
+    <select id="adapter"></select>
+  </div>
+
+  <fieldset class="field tipo">
+    <legend>Tipo de Bluetooth</legend>
+    <div class="seg">
+      <label><input type="radio" name="tipo" value="LE" checked>Low Energy</label>
+      <label><input type="radio" name="tipo" value="Clásico">Clásico</label>
+    </div>
+  </fieldset>
+
+  <div class="field">
+    <div class="row" style="justify-content: space-between">
+      <label for="scan" style="margin:0">Dispositivo</label>
+      <button id="scan">Buscar dispositivos</button>
+    </div>
+    <ul id="devices" aria-label="Dispositivos encontrados"></ul>
+    <p id="scan-msg">Buscá dispositivos cercanos y elegí uno. Los celulares cambian de dirección seguido: buscá justo antes de medir.</p>
+  </div>
+
+  <div class="row">
+    <button id="start" class="primary" disabled>Empezar a medir</button>
+    <button id="stop" class="stop" disabled>Detener</button>
+  </div>
+
+  <div id="csv-box" hidden>
+    Cada segundo se guarda una fila en<br><span id="csv-path"></span><br>
+    <a id="csv-link" href="#">Descargar CSV</a>
+  </div>
+</aside>
+
+<main>
+  <header class="top">
+    <h2 id="title" style="font-size:22px;margin:0">Sin medición en curso</h2>
+    <div id="status" role="status"></div>
+  </header>
+
+  <section class="readouts" aria-label="Valores actuales">
+    <div class="readout"><span>RSSI</span><output id="r-rssi">--</output><small id="r-rssi-unit">dBm</small></div>
+    <div class="readout"><span>Throughput</span><output id="r-thr">--</output><small>kbit/s</small></div>
+    <div class="readout"><span>Canales en uso</span><output id="r-ch">--</output><small id="r-ch-total">/ 37</small></div>
+    <div class="readout"><span>PHY (envío / recepción)</span><output id="r-phy">--</output></div>
+    <div class="readout"><span>Tiempo</span><output id="r-time">0:00</output></div>
+  </section>
+
+  <section class="band" aria-label="Banda de 2,4 GHz">
+    <div class="band-head">
+      <h2 style="margin:0">Banda de 2,4 GHz: mapa de canales y su historia</h2>
+      <div class="legend">
+        <span><i class="sw-used"></i>En uso</span>
+        <span><i class="sw-off"></i>Excluido por el salto adaptativo</span>
+        <span id="legend-adv"><i class="sw-adv"></i>Advertising (37, 38, 39)</span>
+      </div>
+    </div>
+    <canvas id="band" role="img" aria-label="Mapa de canales actual y cascada de los últimos minutos"></canvas>
+    <div id="empty">Elegí un adaptador, buscá un dispositivo y empezá a medir.</div>
+  </section>
+
+  <section class="charts">
+    <div class="chart"><h2 id="h-rssi">RSSI (dBm)</h2><canvas id="c-rssi" role="img" aria-label="RSSI en el tiempo"></canvas></div>
+    <div class="chart"><h2>Throughput (kbit/s)</h2><canvas id="c-thr" role="img" aria-label="Throughput en el tiempo"></canvas></div>
+  </section>
+
+  <section class="labels">
+    <div>
+      <h2>Etiqueta de las muestras</h2>
+      <p style="margin:0 0 10px;color:var(--ink-soft);font-size:13.5px">
+        Cambiá la etiqueta cada vez que cambies la condición (distancia, obstáculo, orientación).
+        Queda en el CSV y agrupa las estadísticas.</p>
+      <form id="label-form" class="row">
+        <input type="text" id="label" placeholder="Ej.: 2 m, detrás de pared" maxlength="60" aria-label="Etiqueta">
+        <button type="submit" id="label-btn" disabled>Aplicar</button>
+      </form>
+    </div>
+    <div>
+      <div class="stats-head">
+        <h2>Estadísticas por etiqueta</h2>
+        <button id="copy" disabled>Copiar tabla</button>
+      </div>
+      <div class="table-wrap"><table id="stats-table">
+        <thead><tr><th>Etiqueta</th><th>Muestras</th><th>RSSI medio</th><th>Desvío</th><th>Mín.</th><th>Máx.</th>
+          <th>Throughput medio</th><th>Canales medios</th></tr></thead>
+        <tbody id="stats"><tr><td colspan="8" style="text-align:left;color:var(--ink-soft)">Todavía no hay muestras.</td></tr></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="report-title">
+    <div class="report-head">
+      <div>
+        <h2 id="report-title">Informes y comparaciones</h2>
+        <p id="png-msg">Elegí una medición para generar su informe (gráficas PNG y PDF), o varias para compararlas.
+          Si las etiquetas son solo distancias ("1 m", "2,5 m"), se agrega el ajuste de pérdida de trayecto.</p>
+      </div>
+      <div class="row">
+        <button id="report" disabled>Generar informe</button>
+        <button id="compare" disabled>Comparar</button>
+      </div>
+    </div>
+    <div class="table-wrap"><table id="saved-table">
+      <thead><tr><th><span class="sr-only">Elegir</span></th><th>Fecha</th><th>Inicio</th><th>Dispositivo</th><th>Tipo</th>
+        <th>Adaptador</th><th>Duración</th><th>Etiquetas</th></tr></thead>
+      <tbody id="saved"><tr><td colspan="8">Todavía no hay mediciones guardadas.</td></tr></tbody>
+    </table></div>
+    <p id="pdf-link" hidden></p>
+    <div id="pngs"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = { steel: css('--steel'), amber: css('--amber'), moss: css('--moss'), grey: css('--grey'),
+            ink: css('--ink'), soft: css('--ink-soft'), rule: css('--rule'), paper: css('--paper') };
+const WINDOW = 180;           // segundos visibles en las gráficas
+let rows = [], sessionPath = null, selected = null, running = false;
+
+const chMHz = k => k <= 10 ? 2404 + 2 * k : 2428 + 2 * (k - 11);  // canal de datos LE
+const tipo = () => document.querySelector('input[name=tipo]:checked').value;
+const fmt = (v, d = 0) => v == null || isNaN(v) ? '--' : v.toFixed(d).replace('.', ',');
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Error del servidor');
+  return j;
+}
+
+function setStatus(msg, warn = false) { $('status').textContent = msg; $('status').classList.toggle('warn', warn); }
+
+function canvasCtx(cv) {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(r.width * dpr) || cv.height !== Math.round(r.height * dpr)) {
+    cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+  }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, r.width, r.height);
+  return [ctx, r.width, r.height];
+}
+
+let hatch;
+function hatchPattern(ctx) {
+  if (hatch) return hatch;
+  const p = document.createElement('canvas'); p.width = p.height = 6;
+  const c = p.getContext('2d');
+  c.fillStyle = '#F0D9A8'; c.fillRect(0, 0, 6, 6);
+  c.strokeStyle = C.amber; c.lineWidth = 2.2;
+  c.beginPath(); c.moveTo(-1, 7); c.lineTo(7, -1); c.moveTo(5, 7); c.lineTo(7, 5); c.moveTo(-1, 1); c.lineTo(1, -1); c.stroke();
+  return hatch = ctx.createPattern(p, 'repeat');
+}
+
+/* Banda: tira con el mapa actual sobre el eje de frecuencia real + cascada (lo más nuevo arriba). */
+function drawBand() {
+  const [ctx, W, H] = canvasCtx($('band'));
+  const L = 34, R = 8, f0 = 2400, f1 = 2484;
+  const x = f => L + (f - f0) / (f1 - f0) * (W - L - R);
+  const stripTop = 22, stripH = 56, wfTop = stripTop + stripH + 34, rowH = 3;
+  const withMap = rows.filter(r => r.mapa_canales);
+  const last = withMap[withMap.length - 1];
+
+  // escala de frecuencia
+  ctx.font = '12px ' + css('--narrow'); ctx.fillStyle = C.soft; ctx.textAlign = 'center';
+  for (let f = 2400; f <= 2480; f += 10) {
+    ctx.fillText(f, x(f), 12);
+    ctx.fillStyle = C.rule; ctx.fillRect(x(f), 16, 1, 4); ctx.fillStyle = C.soft;
+  }
+  ctx.textAlign = 'left'; ctx.fillText('MHz', 0, 12);
+
+  const drawRow = (map, y, h) => {
+    const classic = map.length === 79;  // AFH: 79 canales de 1 MHz desde 2402; LE: 37 de 2 MHz
+    for (let k = 0; k < map.length; k++) {
+      const f = classic ? 2402 + k : chMHz(k), half = classic ? .5 : 1;
+      const a = x(f - half) + .5, b = x(f + half) - .5;
+      ctx.fillStyle = map[k] === '1' ? C.steel : hatchPattern(ctx);
+      ctx.fillRect(a, y, b - a, h);
+    }
+    if (classic) return;
+    ctx.fillStyle = C.grey;
+    for (const f of [2402, 2426, 2480]) ctx.fillRect(x(f - 1) + .5, y, x(f + 1) - x(f - 1) - 1, h);
+  };
+
+  // tira actual
+  if (last) drawRow(last.mapa_canales, stripTop, stripH);
+  else { ctx.strokeStyle = C.rule; ctx.strokeRect(x(2402) - 4, stripTop + .5, x(2480) - x(2402) + 8, stripH); }
+
+  // referencias Wi-Fi 1, 6 y 11 (22 MHz) para explicar exclusiones
+  ctx.strokeStyle = C.soft; ctx.fillStyle = C.soft; ctx.lineWidth = 1;
+  for (const [ch, fc] of [[1, 2412], [6, 2437], [11, 2462]]) {
+    const y = stripTop + stripH + 10, a = x(fc - 11), b = x(fc + 11);
+    ctx.beginPath(); ctx.moveTo(a, y - 5); ctx.lineTo(a, y); ctx.lineTo(b, y); ctx.lineTo(b, y - 5); ctx.stroke();
+    ctx.textAlign = 'center'; ctx.fillText('Wi-Fi ' + ch, (a + b) / 2, y + 14);
+  }
+
+  // cascada
+  const n = Math.floor((H - wfTop) / rowH);
+  const hist = withMap.slice(-n).reverse();
+  hist.forEach((r, i) => drawRow(r.mapa_canales, wfTop + i * rowH, rowH));
+  ctx.fillStyle = C.soft; ctx.textAlign = 'right';
+  ctx.save(); ctx.translate(12, wfTop); ctx.rotate(-Math.PI / 2);
+  ctx.fillText('ahora', 0, 0);
+  ctx.fillText(`hace ${n} s`, -(H - wfTop) + 50, 0);
+  ctx.restore();
+  ctx.fillStyle = C.rule; ctx.fillRect(L - 6, wfTop, 1, H - wfTop);
+}
+
+/* Serie temporal con cortes donde falta el dato y líneas en los cambios de etiqueta. */
+function drawSeries(cv, key, color, minSpan) {
+  const [ctx, W, H] = canvasCtx(cv);
+  const L = 44, R = 10, T = 10, B = 22;
+  const tEnd = rows.length ? rows[rows.length - 1].tiempo_s : WINDOW, tStart = Math.max(0, tEnd - WINDOW);
+  const vis = rows.filter(r => r.tiempo_s >= tStart);
+  const vals = vis.map(r => r[key]).filter(v => v != null);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (!vals.length) { lo = 0; hi = minSpan; }
+  if (hi - lo < minSpan) { const m = (hi + lo) / 2; lo = m - minSpan / 2; hi = m + minSpan / 2; }
+  const pad = (hi - lo) * .1; lo -= pad; hi += pad;
+  if (key === 'throughput_kbps') lo = Math.max(0, lo);
+  const X = t => L + (t - tStart) / Math.max(tEnd - tStart, 1) * (W - L - R);
+  const Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+
+  ctx.font = '12px ' + css('--narrow'); ctx.fillStyle = C.soft; ctx.strokeStyle = '#E2E6E0'; ctx.lineWidth = 1;
+  const step = niceStep((hi - lo) / 4);
+  ctx.textAlign = 'right';
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    ctx.beginPath(); ctx.moveTo(L, Y(v) + .5); ctx.lineTo(W - R, Y(v) + .5); ctx.stroke();
+    ctx.fillText(fmt(v, step < 1 ? 1 : 0), L - 6, Y(v) + 4);
+  }
+  ctx.textAlign = 'center';
+  const tStep = niceStep((tEnd - tStart) / 6) || 30;
+  for (let t = Math.ceil(tStart / tStep) * tStep; t <= tEnd; t += tStep) ctx.fillText(t + ' s', X(t), H - 6);
+
+  // cambios de etiqueta
+  ctx.textAlign = 'left'; ctx.setLineDash([3, 3]); ctx.strokeStyle = C.soft;
+  vis.forEach((r, i) => {
+    const prev = i ? vis[i - 1] : rows[rows.indexOf(r) - 1];
+    if (prev && prev.etiqueta !== r.etiqueta) {
+      ctx.beginPath(); ctx.moveTo(X(r.tiempo_s) + .5, T); ctx.lineTo(X(r.tiempo_s) + .5, H - B); ctx.stroke();
+      ctx.fillText(r.etiqueta || 'sin etiqueta', X(r.tiempo_s) + 4, T + 11);
+    }
+  });
+  ctx.setLineDash([]);
+
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.beginPath();
+  let pen = false;
+  for (const r of vis) {
+    const v = r[key];
+    if (v == null) { pen = false; continue; }
+    pen ? ctx.lineTo(X(r.tiempo_s), Y(v)) : ctx.moveTo(X(r.tiempo_s), Y(v)); pen = true;
+  }
+  ctx.stroke();
+}
+
+function niceStep(raw) {
+  if (!(raw > 0)) return 1;
+  const p = 10 ** Math.floor(Math.log10(raw)), m = raw / p;
+  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
+}
+
+function statsRows() {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = r.etiqueta || 'Sin etiqueta';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  const mean = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
+  return [...groups].map(([k, g]) => {
+    const rs = g.map(r => r.rssi_dbm).filter(v => v != null);
+    const th = g.map(r => r.throughput_kbps).filter(v => v != null);
+    const ch = g.map(r => r.canales_usados).filter(v => v != null);
+    const m = mean(rs);
+    const sd = rs.length > 1 ? Math.sqrt(rs.reduce((s, v) => s + (v - m) ** 2, 0) / (rs.length - 1)) : null;
+    return [k, g.length, fmt(m, 1), fmt(sd, 1), fmt(rs.length ? Math.min(...rs) : null),
+            fmt(rs.length ? Math.max(...rs) : null), fmt(mean(th), 1), fmt(mean(ch), 1)];
+  });
+}
+
+function render(session) {
+  const last = rows[rows.length - 1] || {};
+  $('r-rssi').textContent = fmt(last.rssi_dbm);
+  // en clásico el controlador da dB respecto del rango ideal (0 = dentro del rango), no dBm
+  const unit = (last.tipo || (session && session.tipo)) === 'Clásico' ? 'dB rel.' : 'dBm';
+  $('r-rssi-unit').textContent = unit;
+  $('h-rssi').textContent = `RSSI (${unit})`;
+  $('r-thr').textContent = fmt(last.throughput_kbps, 1);
+  $('r-ch').textContent = fmt(last.canales_usados);
+  const nch = last.mapa_canales ? last.mapa_canales.length : (session ? (session.tipo === 'LE' ? 37 : 79) : 37);
+  $('r-ch-total').textContent = '/ ' + nch;
+  $('legend-adv').hidden = nch === 79;
+  $('r-phy').textContent = last.tipo === 'Clásico' ? 'BR/EDR' : last.phy_tx ? `${last.phy_tx} / ${last.phy_rx}` : '--';
+  const t = Math.floor(last.tiempo_s || 0);
+  $('r-time').textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  $('empty').hidden = rows.some(r => r.mapa_canales) || false;
+  if (session && !rows.some(r => r.mapa_canales)) $('empty').textContent = 'Esperando el mapa de canales del controlador…';
+
+  const label = session ? session.label : '';
+  const tbody = $('stats');
+  const st = statsRows();
+  if (st.length) {
+    tbody.replaceChildren(...st.map(cells => {
+      const tr = document.createElement('tr');
+      if (cells[0] === (label || 'Sin etiqueta')) tr.className = 'current';
+      for (const c of cells) { const td = document.createElement('td'); td.textContent = c; tr.append(td); }
+      return tr;
+    }));
+  }
+  $('copy').disabled = !st.length;
+
+  drawBand();
+  drawSeries($('c-rssi'), 'rssi_dbm', C.steel, 10);
+  drawSeries($('c-thr'), 'throughput_kbps', C.moss, 20);
+}
+
+async function poll() {
+  try {
+    const j = await api('/api/rows?since=' + rows.length);
+    const s = j.session;
+    if (s && s.path !== sessionPath) { rows = []; sessionPath = s.path; loadSaved(); return poll(); }
+    if (s) {
+      rows.push(...j.rows);
+      running = s.running;
+      $('title').textContent = `${s.mac} (${s.tipo === 'LE' ? 'Low Energy' : 'clásico'}) por ${s.adapter}`;
+      setStatus(s.hci && running ? `${s.info} Controlador: ${s.hci}.` : s.info, !!s.hci && running);
+      $('csv-box').hidden = false;
+      $('csv-path').textContent = s.path;
+      $('csv-link').href = '/files/' + encodeURIComponent(s.file);
+      if (document.activeElement !== $('label') && !$('label').value) $('label').placeholder = s.label || 'Ej.: 2 m, detrás de pared';
+    }
+    $('stop').disabled = !running;
+    $('label-btn').disabled = !running;
+    $('start').disabled = !selected;
+    render(s);
+  } catch (e) {
+    setStatus('Se perdió la conexión con el programa. ¿Sigue abierto en la terminal?', true);
+  }
+}
+
+async function init() {
+  const { adapters, demo } = await api('/api/adapters');
+  $('adapter').replaceChildren(...adapters.map(a => new Option(a, a)));
+  if (!adapters.length) setStatus('No se encontró ningún adaptador Bluetooth. Revisá que esté encendido (bluetoothctl power on).', true);
+  if (demo) document.title = 'Medidor Bluetooth (demo)';
+  loadSaved(); poll(); setInterval(poll, 1000);
+  addEventListener('resize', () => render(null));
+}
+
+$('scan').onclick = async () => {
+  const btn = $('scan'); btn.disabled = true; btn.textContent = 'Buscando…';
+  $('scan-msg').textContent = 'Buscando durante 8 segundos…';
+  try {
+    const list = await api(`/api/scan?adapter=${encodeURIComponent($('adapter').value)}&tipo=${encodeURIComponent(tipo())}`);
+    $('devices').replaceChildren(...list.map(d => {
+      const li = document.createElement('li'), b = document.createElement('button');
+      b.setAttribute('aria-pressed', d.mac === selected);
+      b.innerHTML = '<span class="dev-name"></span><span class="dev-rssi"></span><span class="dev-mac"></span>';
+      b.querySelector('.dev-name').textContent = d.name || (d.hint ? `Sin nombre (${d.hint})` : 'Sin nombre');
+      b.querySelector('.dev-rssi').textContent = d.rssi == null ? '--' : d.rssi + ' dBm';
+      b.querySelector('.dev-mac').textContent = d.mac + (d.name && d.hint ? `, ${d.hint}` : '');
+      b.onclick = () => {
+        selected = d.mac;
+        document.querySelectorAll('#devices button').forEach(x => x.setAttribute('aria-pressed', x === b));
+        $('start').disabled = false;
+      };
+      li.append(b); return li;
+    }));
+    $('scan-msg').textContent = !list.length ? (tipo() === 'LE'
+        ? 'No apareció ningún dispositivo. Acercá el dispositivo y verificá que esté anunciándose.'
+        : 'No apareció ningún dispositivo. Ponelo en modo emparejamiento (visible) o emparejalo antes con esta PC.')
+      : tipo() === 'LE' ? `${list.length} dispositivos, ordenados por señal. Muchos no anuncian su nombre: se muestra el fabricante cuando se lo reconoce.`
+      : `${list.length} dispositivos. Los emparejados que no están visibles aparecen sin RSSI; igual se pueden medir si están encendidos.`;
+  } catch (e) { $('scan-msg').textContent = e.message; }
+  btn.disabled = false; btn.textContent = 'Buscar dispositivos';
+};
+
+$('start').onclick = async () => {
+  try { await api('/api/start', { adapter: $('adapter').value, mac: selected, tipo: tipo() }); $('label').value = ''; poll(); }
+  catch (e) { setStatus(e.message, true); }
+};
+$('stop').onclick = async () => { await api('/api/stop', {}); poll(); loadSaved(); };
+const SCAN_HINT = {
+  'LE': 'Buscá dispositivos cercanos y elegí uno. Los celulares cambian de dirección seguido: buscá justo antes de medir.',
+  'Clásico': 'El dispositivo tiene que estar visible (modo emparejamiento) o ya emparejado con esta PC. El throughput se mide con eco L2CAP: no hace falta emparejar para medir.'
+};
+document.querySelectorAll('input[name=tipo]').forEach(r => r.onchange = () => {
+  selected = null; $('devices').replaceChildren(); $('start').disabled = true; $('scan-msg').textContent = SCAN_HINT[tipo()];
+});
+$('label-form').onsubmit = async ev => {
+  ev.preventDefault();
+  await api('/api/label', { label: $('label').value });
+  $('label').placeholder = $('label').value || 'Ej.: 2 m, detrás de pared';
+  $('label').value = '';
+};
+const fmtDur = d => `${Math.floor(d / 60)}:${String(Math.floor(d % 60)).padStart(2, '0')}`;
+const checked = () => [...document.querySelectorAll('#saved input:checked')].map(c => c.value);
+function updateReportButtons() {
+  const n = checked().length;
+  $('report').disabled = n !== 1; $('compare').disabled = n < 2;
+}
+async function loadSaved() {
+  const keep = new Set(checked()), list = await api('/api/sessions');
+  if (!list.length) return;
+  $('saved').replaceChildren(...list.map(m => {
+    const tr = document.createElement('tr'), td = document.createElement('td');
+    const cb = Object.assign(document.createElement('input'), { type: 'checkbox', value: m.file, checked: keep.has(m.file) });
+    cb.setAttribute('aria-label', `${m.mac} ${m.date} ${m.start}`);
+    cb.onchange = updateReportButtons;
+    td.append(cb); tr.append(td);
+    for (const c of [m.date, m.start, m.mac, m.tipo === 'LE' ? 'Low Energy' : 'Clásico', m.adapter, fmtDur(m.duration), m.labels]) {
+      const cell = document.createElement('td'); cell.textContent = c; tr.append(cell);
+    }
+    tr.onclick = ev => { if (ev.target !== cb) { cb.checked = !cb.checked; updateReportButtons(); } };
+    tr.style.cursor = 'pointer';
+    return tr;
+  }));
+  updateReportButtons();
+}
+async function generate(btn, path, busy) {
+  const label = btn.textContent; btn.disabled = true; btn.textContent = busy;
+  try {
+    const { dir, files } = await api(path, { files: checked() });
+    $('png-msg').textContent = `Guardado en ${dir}`;
+    const stamp = Date.now();  // evita que el navegador muestre la versión anterior
+    const url = f => `/files/${f.split('/').map(encodeURIComponent).join('/')}?v=${stamp}`;
+    const pdf = files.find(f => f.endsWith('.pdf'));
+    $('pdf-link').hidden = !pdf;
+    if (pdf) $('pdf-link').replaceChildren(Object.assign(document.createElement('a'),
+      { href: url(pdf), target: '_blank', textContent: 'Abrir ' + pdf.split('/').pop() }));
+    $('pngs').replaceChildren(...files.filter(f => f.endsWith('.png')).map(f => {
+      const fig = document.createElement('figure'), a = document.createElement('a'), img = document.createElement('img');
+      a.href = img.src = url(f); a.target = '_blank';
+      img.alt = f.split('/').pop(); a.append(img);
+      const cap = document.createElement('figcaption'); cap.textContent = img.alt;
+      fig.append(a, cap); return fig;
+    }));
+  } catch (e) { $('png-msg').textContent = e.message; }
+  btn.textContent = label; updateReportButtons();
+}
+$('report').onclick = () => generate($('report'), '/api/report', 'Generando…');
+$('compare').onclick = () => generate($('compare'), '/api/compare', 'Comparando…');
+$('copy').onclick = async () => {
+  const head = [...document.querySelectorAll('#stats-table thead th')].map(th => th.textContent);
+  await navigator.clipboard.writeText([head, ...statsRows()].map(r => r.join('\t')).join('\n'));
+  $('copy').textContent = 'Tabla copiada';
+  setTimeout(() => $('copy').textContent = 'Copiar tabla', 1500);
+};
+
+init();
+</script>
+</body>
+</html>
